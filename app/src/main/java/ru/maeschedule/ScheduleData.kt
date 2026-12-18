@@ -21,7 +21,20 @@ import org.json.JSONObject
 internal val MOSCOW: ZoneId = ZoneId.of("Europe/Moscow")
 internal val RUSSIAN: Locale = Locale.forLanguageTag("ru-RU")
 internal val displayTime: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
-internal val groupPattern = Regex("М8[О0]-3[0-9]{2}БВ-24")
+internal val institutes = listOf(3, 8)
+private val groupPattern = Regex("М[38][О0В]-[0-9]{3}[А-ЯЁA-Z]{1,8}-[0-9]{2}", RegexOption.IGNORE_CASE)
+
+internal fun groupInstitute(group: String): Int? =
+    group.takeIf(groupPattern::matches)?.get(1)?.digitToInt()
+
+internal fun groupMatches(group: String, query: String): Boolean {
+    if (group.contains(query.trim(), ignoreCase = true)) return true
+    fun normalized(input: String): String = input.trim().uppercase(Locale.ROOT)
+        .replace('M', 'М').replace('O', 'О').replace('B', 'В')
+        .replace('–', '-').replace('‑', '-')
+        .replace(Regex("^М([38])0"), "М\$1О")
+    return normalized(group).contains(normalized(query))
+}
 
 internal data class Lesson(
     val date: LocalDate,
@@ -67,7 +80,7 @@ internal class ScheduleRepository(context: Context) {
 
     fun settings(): Settings = Settings(
         prefs.getString("server", "").orEmpty(),
-        prefs.getString("group", null)?.takeIf(groupPattern::matches),
+        prefs.getString("group", null)?.takeIf { groupInstitute(it) != null },
         prefs.getInt("minutes", 0),
     )
 
@@ -76,14 +89,15 @@ internal class ScheduleRepository(context: Context) {
             .putInt("minutes", settings.minutes).apply()
     }
 
-    fun cachedGroups(server: String): Snapshot<List<String>>? =
-        read(server, "groups", ::catalog)
+    fun cachedGroups(server: String, institute: Int): Snapshot<List<String>>? =
+        read(server, "groups-$institute") { catalog(it, institute) }
+            ?: if (institute == 8) read(server, "groups") { catalog(it, institute) } else null
 
     fun cachedSchedule(server: String, group: String): Snapshot<List<Lesson>>? =
         read(server, group, ::lessons)
 
-    fun groups(server: String): Snapshot<List<String>> =
-        refresh(server, "groups", "/groups", ::catalog)
+    fun groups(server: String, institute: Int): Snapshot<List<String>> =
+        refresh(server, "groups-$institute", "/groups?institute=$institute") { catalog(it, institute) }
 
     fun schedule(server: String, group: String): Snapshot<List<Lesson>> =
         refresh(server, group, "/schedule?group=${URLEncoder.encode(group, "UTF-8")}", ::lessons)
@@ -148,8 +162,11 @@ internal class ScheduleRepository(context: Context) {
     private fun <T> decode(raw: JSONObject, parse: (JSONArray) -> T): Snapshot<T> =
         Snapshot(parse(raw.getJSONArray("data")), Instant.parse(raw.getString("updatedAt")), raw.optBoolean("cached"))
 
-    private fun catalog(values: JSONArray): List<String> =
-        List(values.length(), values::getString).filter(groupPattern::matches).distinct()
+    private fun catalog(values: JSONArray, institute: Int): List<String> =
+        List(values.length(), values::getString)
+            .filter { groupInstitute(it) == institute }
+            .distinct()
+            .ifEmpty { throw IOException("Сервер не вернул группы института №$institute. Проверьте версию сервера.") }
 
     private fun lessons(values: JSONArray): List<Lesson> = List(values.length()) { index ->
         val data = values.getJSONObject(index)

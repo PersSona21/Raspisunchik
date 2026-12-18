@@ -102,6 +102,17 @@ internal class Reminders(private val context: Context, private val repository: S
 
 internal data class Reminder(val at: Instant, val starts: Instant, val title: String, val body: String)
 
+internal fun reminderIntervalMinutes(hours: String, minutes: String): Int? {
+    val wholeHours = hours.ifBlank { "0" }.toIntOrNull()?.takeIf { it in 0..24 } ?: return null
+    val additionalMinutes = minutes.ifBlank { "0" }.toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+    return (wholeHours * 60 + additionalMinutes).takeIf { it in 1..1440 }
+}
+
+internal fun formatReminderInterval(minutes: Int): String = buildList {
+    if (minutes >= 60) add("${minutes / 60} ч")
+    if (minutes % 60 > 0) add("${minutes % 60} мин")
+}.joinToString(" ")
+
 internal fun nextReminder(lessons: List<Lesson>, minutes: Int, now: Instant): Reminder? {
     if (minutes <= 0) return null
     val start = lessons.map { it.date.atTime(it.start).atZone(MOSCOW).toInstant() }

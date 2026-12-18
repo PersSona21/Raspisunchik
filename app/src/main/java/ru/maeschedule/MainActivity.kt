@@ -23,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -45,8 +46,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             val ui by model.state.collectAsStateWithLifecycle()
             val dark = isSystemInDarkTheme()
-            MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFFB8C5FF))
-                else lightColorScheme(primary = Color(0xFF314FA5), surface = Color(0xFFFAF9FF))) {
+            MaterialTheme(colorScheme = if (dark) {
+                darkColorScheme(primary = Color(0xFFBAC7FF), primaryContainer = Color(0xFF25366E),
+                    onPrimaryContainer = Color(0xFFDDE4FF), surface = Color(0xFF131622))
+            } else {
+                lightColorScheme(primary = Color(0xFF304C9E), primaryContainer = Color(0xFFE1E8FF),
+                    onPrimaryContainer = Color(0xFF182B5F), surface = Color(0xFFF8F9FF))
+            }) {
                 ScheduleScreen(
                     ui, notificationsAllowed, exactAllowed, model,
                     onRequestNotifications = ::openNotificationSettings,
@@ -118,6 +124,7 @@ private fun ScheduleScreen(
     var epochDay by rememberSaveable { mutableLongStateOf(LocalDate.now(MOSCOW).toEpochDay()) }
     val date = LocalDate.ofEpochDay(epochDay)
     val range = period.range(date)
+    val group = ui.settings.group
     val visibleLessons = remember(ui.schedule, range) {
         ui.schedule?.data.orEmpty().filter { it.date in range }.groupBy(Lesson::date)
     }
@@ -128,7 +135,14 @@ private fun ScheduleScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("МАё распИсание") },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(painterResource(R.drawable.ic_schedule), contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(23.dp))
+                        Text("МАё распИсание", fontWeight = FontWeight.SemiBold)
+                    }
+                },
                 actions = { TextButton(onClick = { dialog = "server" }) { Text("Сервер") } },
             )
         },
@@ -141,34 +155,37 @@ private fun ScheduleScreen(
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Институт №8 · 3 курс", style = MaterialTheme.typography.labelLarge)
-                        Text(ui.settings.group ?: "Выберите группу", style = MaterialTheme.typography.headlineSmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { dialog = "groups" },
-                                enabled = !ui.catalog?.data.isNullOrEmpty(),
-                            ) { Text("Группа") }
-                            OutlinedButton(onClick = model::refresh, enabled = ui.settings.server.isNotBlank() && !ui.loading) {
-                                Text("Обновить")
+                        group?.let {
+                            Text("Институт №${groupInstitute(it)}", style = MaterialTheme.typography.labelLarge)
+                        }
+                        Text(group ?: "Расписание занятий", style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold)
+                        if (ui.settings.server.isBlank()) {
+                            Button(onClick = { dialog = "server" }) { Text("Подключить сервер") }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Button(onClick = { dialog = "groups" }) {
+                                    Text(if (group == null) "Выбрать группу" else "Сменить группу")
+                                }
+                                OutlinedButton(onClick = model::refresh, enabled = !ui.loading,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                                    Text("Обновить", maxLines = 1)
+                                }
                             }
                         }
                     }
                 }
             }
             if (ui.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            if (ui.settings.server.isBlank()) {
-                item { Text("Укажите адрес компьютера, на котором запущен сервер.") }
-            }
-            ui.catalogError?.let { message -> item { StatusText(message) } }
-            if (ui.catalog?.cached == true) item { StatusText("Список групп из сохранённой копии.") }
             ui.scheduleError?.let { message -> item { StatusText(message) } }
 
-            if (ui.settings.group != null) {
+            if (group != null) {
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically) {
                         val text = if (ui.settings.minutes == 0) "Напоминания выключены"
-                            else "За ${ui.settings.minutes} мин до пары"
+                            else "За ${formatReminderInterval(ui.settings.minutes)} до пары"
                         Text(text, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         TextButton(onClick = { dialog = "reminders" }) { Text("Настроить") }
                     }
@@ -181,10 +198,12 @@ private fun ScheduleScreen(
                     }
                 }
                 item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Period.entries.forEach { option ->
-                            FilterChip(selected = period == option, onClick = { period = option },
-                                label = { Text(option.label) })
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        Period.entries.forEachIndexed { index, option ->
+                            SegmentedButton(selected = period == option, onClick = { period = option },
+                                shape = SegmentedButtonDefaults.itemShape(index, Period.entries.size)) {
+                                Text(option.label)
+                            }
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -217,7 +236,8 @@ private fun ScheduleScreen(
                 }
                 for ((day, lessons) in visibleLessons) {
                     if (period != Period.DAY) item(key = day.toString()) {
-                        Text(fullDayLabel.format(day), style = MaterialTheme.typography.titleMedium,
+                        Text(fullDayLabel.format(day).replaceFirstChar { it.titlecase(RUSSIAN) },
+                            style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.padding(top = 4.dp))
                     }
                     items(lessons) { LessonCard(it) }
@@ -231,7 +251,7 @@ private fun ScheduleScreen(
             model.setServer(it)
             dialog = ""
         }
-        "groups" -> GroupsDialog(ui.catalog?.data.orEmpty(), ui.settings.group, onDismiss = { dialog = "" }) {
+        "groups" -> GroupsDialog(ui, onDismiss = { dialog = "" }) {
             model.setGroup(it)
             epochDay = LocalDate.now(MOSCOW).toEpochDay()
             dialog = ""
@@ -249,15 +269,24 @@ private fun ScheduleScreen(
 @Composable
 private fun LessonCard(lesson: Lesson) {
     OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val time = listOfNotNull(displayTime.format(lesson.start), lesson.end?.let(displayTime::format))
-                .joinToString(" – ")
-            Text(listOf(time, lesson.types.joinToString(", ")).filter(String::isNotBlank).joinToString(" · "),
-                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            Text(lesson.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            if (lesson.rooms.isNotEmpty()) Text(lesson.rooms.joinToString(", "), style = MaterialTheme.typography.bodyMedium)
-            if (lesson.lecturers.isNotEmpty()) Text(lesson.lecturers.joinToString(", "),
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.primaryContainer) {
+                Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                    Text(displayTime.format(lesson.start), style = MaterialTheme.typography.titleSmall)
+                    lesson.end?.let { Text(displayTime.format(it), style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (lesson.types.isNotEmpty()) {
+                    Text(lesson.types.joinToString(", "), color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelMedium)
+                }
+                Text(lesson.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                if (lesson.rooms.isNotEmpty()) {
+                    Text(lesson.rooms.joinToString(", "), style = MaterialTheme.typography.bodyMedium)
+                }
+                if (lesson.lecturers.isNotEmpty()) StatusText(lesson.lecturers.joinToString(", "))
+            }
         }
     }
 }
@@ -287,22 +316,48 @@ private fun ServerDialog(current: String, onDismiss: () -> Unit, onSave: (String
 }
 
 @Composable
-private fun GroupsDialog(groups: List<String>, current: String?, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
+private fun GroupsDialog(ui: ScheduleUi, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
+    val current = ui.settings.group
+    var institute by rememberSaveable { mutableIntStateOf(current?.let(::groupInstitute) ?: 8) }
     var query by rememberSaveable { mutableStateOf("") }
-    val matching = groups.filter { it.contains(query.trim(), ignoreCase = true) }
+    val catalog = ui.catalogs[institute]
+    val matching = remember(catalog, query) { catalog?.data.orEmpty().filter { groupMatches(it, query) } }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Учебная группа") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(query, { query = it }, label = { Text("Поиск по номеру") }, singleLine = true)
-                LazyColumn(Modifier.heightIn(max = 280.dp)) {
-                    items(matching) { group ->
-                        TextButton(onClick = { onSelect(group) }, modifier = Modifier.fillMaxWidth()) {
-                            Text(group, fontWeight = if (group == current) FontWeight.Bold else FontWeight.Normal)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    institutes.forEach { option ->
+                        FilterChip(
+                            selected = institute == option,
+                            onClick = { institute = option },
+                            label = { Text("Институт №$option") },
+                        )
+                    }
+                }
+                OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Введите номер группы") }, singleLine = true)
+                val error = ui.catalogErrors[institute]
+                when {
+                    catalog?.cached == true -> StatusText("Список из сохранённой копии")
+                    error != null -> StatusText(error)
+                    catalog == null && ui.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    matching.isEmpty() -> StatusText("Группы не найдены")
+                }
+                key(institute, query) {
+                    LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                        items(matching, key = { it }) { group ->
+                            val selected = group == current
+                            TextButton(onClick = { onSelect(group) }, modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
+                                Text(group, Modifier.weight(1f),
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                                if (selected) Text("Выбрана", style = MaterialTheme.typography.labelSmall)
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
                     }
-                    if (matching.isEmpty()) item { Text("Группа не найдена.") }
                 }
             }
         },
@@ -313,8 +368,10 @@ private fun GroupsDialog(groups: List<String>, current: String?, onDismiss: () -
 @Composable
 private fun ReminderDialog(current: Int, onDismiss: () -> Unit, onSave: (Int) -> Unit) {
     var enabled by rememberSaveable { mutableStateOf(current > 0) }
-    var input by rememberSaveable { mutableStateOf((current.takeIf { it > 0 } ?: 15).toString()) }
-    val minutes = input.toIntOrNull()?.takeIf { it in 1..1440 }
+    val initial = current.takeIf { it > 0 } ?: 15
+    var hours by rememberSaveable { mutableStateOf((initial / 60).toString()) }
+    var minutes by rememberSaveable { mutableStateOf((initial % 60).toString()) }
+    val interval = reminderIntervalMinutes(hours, minutes)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Напоминания перед парами") },
@@ -325,16 +382,26 @@ private fun ReminderDialog(current: Int, onDismiss: () -> Unit, onSave: (Int) ->
                     Switch(checked = enabled, onCheckedChange = { enabled = it })
                 }
                 if (enabled) {
-                    OutlinedTextField(input, { input = it.filter(Char::isDigit).take(4) },
-                        label = { Text("За сколько минут") }, supportingText = { Text("От 1 до 1440 минут") },
-                        singleLine = true, isError = minutes == null,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(hours, { hours = it.filter { digit -> digit in '0'..'9' }.take(2) },
+                            modifier = Modifier.weight(1f), label = { Text("Часы") }, singleLine = true,
+                            isError = interval == null,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                        OutlinedTextField(minutes, { minutes = it.filter { digit -> digit in '0'..'9' }.take(2) },
+                            modifier = Modifier.weight(1f), label = { Text("Минуты") }, singleLine = true,
+                            isError = interval == null,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    }
+                    if (interval == null) {
+                        Text("Укажите время от 1 мин до 24 ч. Минуты должны быть от 0 до 59.",
+                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(if (enabled) requireNotNull(minutes) else 0) },
-                enabled = !enabled || minutes != null) { Text("Сохранить") }
+            TextButton(onClick = { onSave(if (enabled) requireNotNull(interval) else 0) },
+                enabled = !enabled || interval != null) { Text("Сохранить") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
     )

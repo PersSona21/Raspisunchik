@@ -15,10 +15,10 @@ import kotlinx.coroutines.withContext
 
 internal data class ScheduleUi(
     val settings: Settings,
-    val catalog: Snapshot<List<String>>? = null,
+    val catalogs: Map<Int, Snapshot<List<String>>> = emptyMap(),
     val schedule: Snapshot<List<Lesson>>? = null,
     val loading: Boolean = false,
-    val catalogError: String? = null,
+    val catalogErrors: Map<Int, String> = emptyMap(),
     val scheduleError: String? = null,
 )
 
@@ -67,19 +67,31 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
         refreshJob?.cancel()
         val (server, group) = state.value.settings
         if (server.isEmpty()) return
-        mutableState.update { it.copy(loading = true, catalogError = null, scheduleError = null) }
+        mutableState.update { it.copy(loading = true, catalogErrors = emptyMap(), scheduleError = null) }
         refreshJob = viewModelScope.launch {
-            val (catalog, schedule) = withContext(Dispatchers.IO) {
-                repository.cachedGroups(server) to group?.let { repository.cachedSchedule(server, it) }
+            val (catalogs, schedule) = withContext(Dispatchers.IO) {
+                institutes.mapNotNull { institute ->
+                    repository.cachedGroups(server, institute)?.copy(cached = true)?.let { institute to it }
+                }.toMap() to group?.let { repository.cachedSchedule(server, it) }
             }
             mutableState.update {
-                it.copy(catalog = it.catalog ?: catalog?.copy(cached = true),
+                it.copy(catalogs = catalogs + it.catalogs,
                     schedule = it.schedule ?: schedule?.copy(cached = true))
             }
-            val groupsResult = withContext(Dispatchers.IO) { runCatching { repository.groups(server) } }
-            mutableState.update {
-                it.copy(catalog = groupsResult.getOrNull() ?: it.catalog,
-                    catalogError = groupsResult.exceptionOrNull()?.toMessage())
+            val catalogJobs = institutes.map { institute ->
+                launch {
+                    val result = withContext(Dispatchers.IO) { runCatching { repository.groups(server, institute) } }
+                    result.fold(
+                        onSuccess = { catalog ->
+                            mutableState.update { it.copy(catalogs = it.catalogs + (institute to catalog)) }
+                        },
+                        onFailure = { error ->
+                            mutableState.update {
+                                it.copy(catalogErrors = it.catalogErrors + (institute to error.toMessage()))
+                            }
+                        },
+                    )
+                }
             }
             val scheduleResult = withContext(Dispatchers.IO) {
                 group?.let { runCatching { repository.schedule(server, it) } }
@@ -88,10 +100,11 @@ internal class ScheduleViewModel(application: Application) : AndroidViewModel(ap
                 it.copy(
                     schedule = scheduleResult?.getOrNull() ?: it.schedule,
                     scheduleError = scheduleResult?.exceptionOrNull()?.toMessage(),
-                    loading = false,
                 )
             }
             updateReminders()
+            catalogJobs.forEach { it.join() }
+            mutableState.update { it.copy(loading = false) }
         }
     }
 
